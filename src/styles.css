@@ -11,3 +11,73 @@
   --font-display: "Syne", sans-serif;
   --radius-card: 1.25rem;
 }
+
+* {
+  scrollbar-width: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  html,
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    min-height: 100%;
+  }
+  body {
+    margin: 0;
+  }
+}
+
+.figure-shot {
+  mask-image: linear-gradient(to bottom, #000 72%, transparent);
+}
+
+.radar {
+  background:
+    radial-gradient(circle at center, transparent 0 62%, color-mix(in srgb, var(--color-line) 35%, transparent) 63% 64%, transparent 65%),
+    repeating-radial-gradient(circle at center, color-mix(in srgb, var(--color-line) 22%, transparent) 0 1px, transparent 1px 16px),
+    radial-gradient(circle at center, var(--color-surface), var(--color-bg) 72%);
+}
+
+.field {
+  height: 3rem;
+  width: 100%;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-fg);
+  padding: 0 0.9rem;
+}
+
+.tab {
+  min-height: 2.75rem;
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  padding: 0 0.75rem;
+  font-size: 0.875rem;
+}
+
+.tab-on {
+  background: var(--color-line);
+  color: var(--color-bg);
+}
+
+.checkin {
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-line) 22%, transparent), 0 0 28px var(--color-line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .checkin {
+    box-shadow: none;
+  }
+}
