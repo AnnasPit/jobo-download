@@ -6,6 +6,7 @@ type Props = {
   here: { lat: number; lng: number };
   venues: Venue[];
   onClose: () => void;
+  onCheckin?: (venueId: string) => void;
 };
 
 function project(lat: number, lng: number, zoom: number) {
@@ -23,7 +24,7 @@ function unproject(x: number, y: number, zoom: number) {
   return { lat, lng };
 }
 
-export function MapMenu({ here, venues, onClose }: Props) {
+export function MapMenu({ here, venues, onClose, onCheckin }: Props) {
   const [center, setCenter] = useState({ lat: here.lat, lng: here.lng });
   const [zoom, setZoom] = useState(16);
   const [query, setQuery] = useState("");
@@ -183,6 +184,11 @@ export function MapMenu({ here, venues, onClose }: Props) {
           </div>
           <p className="text-sm">{note?.info ?? "Zu diesem Platz gibt es noch keine Infos."}</p>
           <p className="text-xs text-muted">{Math.round(haversine(here, place))} m von dir</p>
+          {onCheckin ? (
+            <button type="button" onClick={() => onCheckin(place.id)} className="h-11 w-full rounded-card bg-line font-medium text-bg">
+              Einchecken
+            </button>
+          ) : null}
         </div>
       ) : (
         <p className="px-4 py-3 text-sm text-muted">Zieh die Karte oder such einen Platz. Ein Punkt öffnet Bewertung und Infos.</p>

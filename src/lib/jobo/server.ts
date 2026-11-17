@@ -14,8 +14,31 @@ function elo(ra: number, rb: number, score: number, games: number) {
   return Math.max(100, Math.round(ra + k * (score - expected)));
 }
 
+async function ensureRef(sql: Awaited<ReturnType<typeof getSql>>) {
+  await sql`alter table matches add column if not exists ref_ok text not null default ''`;
+  await sql`
+    create table if not exists polls (
+      id serial primary key,
+      match_id integer not null,
+      author_key text not null,
+      author_name text not null,
+      question text not null,
+      created_at timestamptz not null default now()
+    )
+  `;
+  await sql`
+    create table if not exists poll_votes (
+      poll_id integer not null,
+      voter_key text not null,
+      choice text not null,
+      primary key (poll_id, voter_key)
+    )
+  `;
+}
+
 async function load(userId: string, displayName: string): Promise<Bootstrap> {
   const sql = await getSql();
+  await ensureRef(sql);
   await sql`
     insert into profiles (user_id, display_name)
     values (${userId}, ${displayName})
@@ -221,11 +244,12 @@ async function load(userId: string, displayName: string): Promise<Bootstrap> {
     host_ready: boolean;
     guest_ready: boolean;
     ref_ready: boolean;
+    ref_ok: string;
     streaming: boolean;
     started_at: string | null;
   }>`
     select m.id, m.sport, m.format, m.mode, m.opponent_label, m.opponent_key, m.score, m.winner, m.aborted, m.vs_computer, m.status,
-      m.created_at::text as created_at, m.creator_id, m.referee_key, m.referee_name, m.host_ready, m.guest_ready, m.ref_ready, m.streaming,
+      m.created_at::text as created_at, m.creator_id, m.referee_key, m.referee_name, m.host_ready, m.guest_ready, m.ref_ready, m.ref_ok, m.streaming,
       m.started_at::text as started_at,
       exists(select 1 from ratings r where r.match_id = m.id and r.rater_id = ${userId}) as rated
     from matches m
@@ -389,6 +413,7 @@ async function load(userId: string, displayName: string): Promise<Bootstrap> {
       hostReady: Boolean(m.host_ready),
       guestReady: Boolean(m.guest_ready),
       refReady: Boolean(m.ref_ready),
+      refOk: m.ref_ok ?? "",
       streaming: Boolean(m.streaming),
       startedAt: m.started_at,
       rated: Boolean(m.rated),
@@ -436,6 +461,16 @@ export const getBootstrap = createServerFn({ method: "POST" })
     const existing = await sql<{ display_name: string }>`select display_name from profiles where user_id = ${context.userId}`;
     const display = existing[0]?.display_name || data || "Spieler";
     return load(context.userId, display);
+  });
+
+export const setDisplayName = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((name: string) => (typeof name === "string" ? name.trim().slice(0, 32) : ""))
+  .handler(async ({ context, data }) => {
+    if (!data) return false;
+    const sql = await getSql();
+    await sql`update profiles set display_name = ${data} where user_id = ${context.userId}`;
+    return true;
   });
 
 export const setFigure = createServerFn({ method: "POST" })
@@ -634,6 +669,7 @@ export const inviteMatch = createServerFn({ method: "POST" })
   });
 
 async function loadLobby(sql: Awaited<ReturnType<typeof getSql>>, id: number) {
+  await ensureRef(sql);
   const rows = await sql<{
     id: number;
     creator_id: string;
@@ -651,9 +687,10 @@ async function loadLobby(sql: Awaited<ReturnType<typeof getSql>>, id: number) {
     host_ready: boolean;
     guest_ready: boolean;
     ref_ready: boolean;
+    ref_ok: string;
   }>`
     select id, creator_id, sport, format, mode, place, opponent_label, opponent_key, status, winner, score,
-      referee_key, referee_name, host_ready, guest_ready, ref_ready
+      referee_key, referee_name, host_ready, guest_ready, ref_ready, ref_ok
     from matches where id = ${id}
   `;
   return rows[0];
@@ -722,7 +759,8 @@ export const inviteReferee = createServerFn({ method: "POST" })
     const row = await loadLobby(sql, data.matchId);
     if (!row || row.status !== "lobby" || row.creator_id !== context.userId || row.referee_key) return false;
     if (key === `user:${context.userId}` || key === row.opponent_key) return false;
-    await sql`update matches set referee_key = ${key}, referee_name = ${name}, ref_ready = false where id = ${row.id}`;
+    const ready = key.startsWith("npc:");
+    await sql`update matches set referee_key = ${key}, referee_name = ${name}, ref_ready = ${ready}, ref_ok = '' where id = ${row.id}`;
     const me = await sql<{ display_name: string }>`select display_name from profiles where user_id = ${context.userId}`;
     await postMail(
       sql,
@@ -755,6 +793,82 @@ export const acceptReferee = createServerFn({ method: "POST" })
     return true;
   });
 
+export const acceptRefPlayer = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((matchId: number) => (typeof matchId === "number" ? matchId : 0))
+  .handler(async ({ context, data }) => {
+    if (!data) return false;
+    const sql = await getSql();
+    const row = await loadLobby(sql, data);
+    if (!row || row.status !== "lobby" || !row.referee_key) return false;
+    const me = `user:${context.userId}`;
+    const player = me === `user:${row.creator_id}` || me === row.opponent_key;
+    if (!player) return false;
+    const ok = new Set((row.ref_ok ?? "").split(",").filter(Boolean));
+    ok.add(me);
+    await sql`update matches set ref_ok = ${[...ok].join(",")} where id = ${data}`;
+    return true;
+  });
+
+export const createPoll = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { matchId: number; question: string }) => input)
+  .handler(async ({ context, data }) => {
+    const question = String(data.question ?? "").trim().slice(0, 80);
+    if (!data.matchId || !question) return 0;
+    const sql = await getSql();
+    const row = await loadLobby(sql, data.matchId);
+    if (!row || row.status !== "live") return 0;
+    const me = `user:${context.userId}`;
+    if (me !== `user:${row.creator_id}` && me !== row.opponent_key) return 0;
+    const profile = await sql<{ display_name: string }>`select display_name from profiles where user_id = ${context.userId}`;
+    const name = profile[0]?.display_name ?? "Spieler";
+    const created = await sql<{ id: number }>`
+      insert into polls (match_id, author_key, author_name, question)
+      values (${data.matchId}, ${me}, ${name}, ${question}) returning id
+    `;
+    const id = num(created[0].id);
+    return id;
+  });
+
+export const votePoll = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { pollId: number; choice: string }) => input)
+  .handler(async ({ context, data }) => {
+    const choice = String(data.choice ?? "").trim().slice(0, 40);
+    if (!data.pollId || !choice) return false;
+    const sql = await getSql();
+    await sql`
+      insert into poll_votes (poll_id, voter_key, choice) values (${data.pollId}, ${`user:${context.userId}`}, ${choice})
+      on conflict (poll_id, voter_key) do update set choice = ${choice}
+    `;
+    return true;
+  });
+
+export const listPolls = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((matchId: number) => (typeof matchId === "number" ? matchId : 0))
+  .handler(async ({ data }) => {
+    if (!data) return [];
+    const sql = await getSql();
+    await ensureRef(sql);
+    const rows = await sql<{ id: number; question: string; author_name: string; choice: string | null; n: number }>`
+      select p.id, p.question, p.author_name, v.choice, count(v.voter_key)::int as n
+      from polls p
+      left join poll_votes v on v.poll_id = p.id
+      where p.match_id = ${data}
+      group by p.id, p.question, p.author_name, v.choice
+      order by p.id desc
+    `;
+    const grouped = new Map<number, { id: number; question: string; author: string; votes: { choice: string; n: number }[] }>();
+    for (const row of rows) {
+      const item = grouped.get(row.id) ?? { id: num(row.id), question: row.question, author: row.author_name, votes: [] };
+      if (row.choice) item.votes.push({ choice: row.choice, n: num(row.n) });
+      grouped.set(row.id, item);
+    }
+    return [...grouped.values()];
+  });
+
 export const startGame = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((matchId: number) => (typeof matchId === "number" ? matchId : 0))
@@ -765,6 +879,12 @@ export const startGame = createServerFn({ method: "POST" })
     if (!row || row.status !== "lobby" || row.creator_id !== context.userId) return false;
     if (!row.host_ready || !row.guest_ready) return false;
     if (row.referee_key && !row.ref_ready) return false;
+    if (row.referee_key) {
+      const ok = new Set((row.ref_ok ?? "").split(",").filter(Boolean));
+      const needed = [`user:${row.creator_id}`];
+      if (row.opponent_key?.startsWith("user:")) needed.push(row.opponent_key);
+      if (needed.some((key) => !ok.has(key))) return false;
+    }
     await sql`update matches set status = 'live', started_at = now() where id = ${row.id}`;
     return true;
   });

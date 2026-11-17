@@ -102,6 +102,7 @@ export type MatchRow = {
   hostReady: boolean;
   guestReady: boolean;
   refReady: boolean;
+  refOk: string;
   streaming: boolean;
   startedAt: string | null;
   rated: boolean;

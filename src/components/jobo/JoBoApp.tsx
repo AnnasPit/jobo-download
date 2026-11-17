@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { House, LogOut, MessageCircle, MessagesSquare, Trophy, Users } from "lucide-react";
+import { House, LogOut, MessageCircle, MessagesSquare, Settings, Trophy, Users } from "lucide-react";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { DEMO_POSITION, FIGURES, RULES, SPORTS, TEAM_FORMATS, haversine, scoreRule, sportLabel, teamSports } from "@/lib/jobo/catalog";
 import {
@@ -14,6 +14,7 @@ import {
   saveMatch,
   saveRating,
   setCheckin,
+  setDisplayName,
   setFigure,
   setFollow,
   setLive,
@@ -26,6 +27,10 @@ import {
   abortLobby,
   confirmResult,
   inviteReferee,
+  acceptRefPlayer,
+  createPoll,
+  votePoll,
+  listPolls,
   sendMessage,
   setReady,
   startGame,
@@ -40,7 +45,7 @@ import { JoinSheet, QrSheet } from "@/components/jobo/QrSheet";
 import { Social } from "@/components/jobo/Social";
 import type { QrPerson } from "@/lib/jobo/qr";
 
-type View = "lobby" | "play" | "social" | "ranks" | "teams";
+type View = "lobby" | "play" | "social" | "ranks" | "teams" | "settings";
 
 export function JoBoApp() {
   const { user } = useCurrentUserState();
@@ -64,6 +69,8 @@ export function JoBoApp() {
   const [playSport, setPlaySport] = useState<string | null>(null);
   const [fairOpen, setFairOpen] = useState(false);
   const [skillOpen, setSkillOpen] = useState(false);
+  const [locMode, setLocMode] = useState<"demo" | "gps">("demo");
+  const [streamRoom, setStreamRoom] = useState(false);
 
   async function refresh() {
     if (!user) return;
@@ -87,17 +94,22 @@ export function JoBoApp() {
   }, [user]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (localStorage.getItem("jobo-loc") === "gps") setLocMode("gps");
+  }, []);
+
+  useEffect(() => {
+    if (locMode === "demo") {
+      setPos({ ...DEMO_POSITION, real: false });
+      return;
+    }
     if (!navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
-      (p) => {
-        const next = { lat: p.coords.latitude, lng: p.coords.longitude };
-        if (haversine(DEMO_POSITION, next) > 50000) return;
-        setPos({ ...next, real: true });
-      },
+      (p) => setPos({ lat: p.coords.latitude, lng: p.coords.longitude, real: true }),
       () => undefined,
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 },
     );
-  }, []);
+  }, [locMode]);
 
   const here = useMemo(() => {
     if (!boot) return [];
@@ -105,10 +117,15 @@ export function JoBoApp() {
   }, [boot, pos]);
 
   async function checkIn(venueId: string) {
-    await setCheckin({ data: venueId });
-    await refresh();
-    setOverlap(null);
-    setView("play");
+    try {
+      await setCheckin({ data: venueId });
+      await refresh();
+      setOverlap(null);
+      setMapOpen(false);
+      setView("play");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Check-in fehlgeschlagen");
+    }
   }
 
   async function onCheckin() {
@@ -336,6 +353,20 @@ export function JoBoApp() {
       ) : null}
       {view === "ranks" ? <Ranks boot={boot} onProfile={setProfileName} onChange={refresh} /> : null}
       {view === "teams" ? <Teams boot={boot} here={pos} onChange={refresh} onProfile={setProfileName} /> : null}
+      {view === "settings" ? (
+        <SettingsView
+          boot={boot}
+          locMode={locMode}
+          onLoc={(mode) => {
+            setLocMode(mode);
+            localStorage.setItem("jobo-loc", mode);
+          }}
+          onName={async (name) => {
+            await setDisplayName({ data: name });
+            await refresh();
+          }}
+        />
+      ) : null}
 
       <button
         type="button"
@@ -349,13 +380,14 @@ export function JoBoApp() {
         ) : null}
       </button>
 
-      <nav className="fixed bottom-0 left-1/2 grid w-full max-w-md -translate-x-1/2 grid-cols-4 border-t border-border bg-bg">
+      <nav className="fixed bottom-0 left-1/2 grid w-full max-w-md -translate-x-1/2 grid-cols-5 border-t border-border bg-bg">
         {(
           [
             ["lobby", "Lobby", House],
             ["social", "Social", MessagesSquare],
             ["ranks", "Ränge", Trophy],
             ["teams", "Team", Users],
+            ["settings", "Setup", Settings],
           ] as const
         ).map(([id, label, Icon]) => (
           <button key={id} type="button" onClick={() => setView(id)} className={`grid h-16 place-items-center gap-1 text-xs ${view === id ? "text-line" : "text-muted"}`}>
@@ -418,9 +450,13 @@ export function JoBoApp() {
           }}
         />
       ) : null}
-      {mapOpen ? <MapMenu here={pos} venues={boot.venues} onClose={() => setMapOpen(false)} /> : null}
+      {mapOpen ? <MapMenu here={pos} venues={boot.venues} onClose={() => setMapOpen(false)} onCheckin={(id) => void checkIn(id)} /> : null}
       {figuresOpen ? (
         <Sheet title="Avatar" onClose={() => setFiguresOpen(false)}>
+          <div className="grid place-items-center">
+            <img src={figure.src} alt="" className="h-48 w-32 rounded-card object-cover" />
+            <p className="mt-2 text-sm">{figure.name}</p>
+          </div>
           <div className="grid grid-cols-4 gap-2">
             {FIGURES.map((f) => (
               <button
@@ -429,7 +465,6 @@ export function JoBoApp() {
                 onClick={async () => {
                   await setFigure({ data: f.id });
                   await refresh();
-                  setFiguresOpen(false);
                 }}
                 className={`overflow-hidden rounded-card border ${f.id === figure.id ? "border-line" : "border-border"}`}
               >
@@ -469,6 +504,7 @@ export function JoBoApp() {
             await refresh();
           }}
           onInviteMore={async (npc) => {
+            const key = npc.id.startsWith("user:") || npc.id.startsWith("npc:") ? npc.id : `npc:${npc.id}`;
             await inviteMatch({
               data: {
                 sport: lobby.sport || "offen",
@@ -476,7 +512,7 @@ export function JoBoApp() {
                 mode: lobby.mode === "ranked" ? "ranked" : "casual",
                 place: venue?.id ?? "",
                 opponentLabel: npc.name,
-                opponentKey: `npc:${npc.id}`,
+                opponentKey: key,
                 partnerLabel: null,
               },
             });
@@ -493,9 +529,10 @@ export function JoBoApp() {
           onReferee={async (key, name) => {
             await inviteReferee({ data: { matchId: lobby.id, key, name } });
             await refresh();
-            setMailPeer({ id: key, name });
-            setMailOpen(true);
-            setLobbyId(null);
+          }}
+          onAcceptRef={async () => {
+            await acceptRefPlayer({ data: lobby.id });
+            await refresh();
           }}
           onStart={async () => {
             await startGame({ data: lobby.id });
@@ -560,7 +597,140 @@ export function JoBoApp() {
           }}
         />
       ) : null}
+      {boot.filming && !streamRoom ? (
+        <StreamDock
+          figure={figure.src}
+          name={boot.profile.displayName}
+          sport={boot.live.find((l) => l.name === boot.profile.displayName)?.sport ?? ""}
+          onOpen={() => setStreamRoom(true)}
+          onStop={async () => {
+            await setLive({ data: { filming: false, sport: "" } });
+            setStreamRoom(false);
+            await refresh();
+          }}
+        />
+      ) : null}
+      {boot.filming && streamRoom ? (
+        <StreamRoom
+          boot={boot}
+          figure={figure.src}
+          sport={boot.live.find((l) => l.name === boot.profile.displayName)?.sport ?? ""}
+          venue={boot.venues.find((v) => v.id === boot.checkinVenueId)?.name ?? ""}
+          onClose={() => setStreamRoom(false)}
+          onStop={async () => {
+            await setLive({ data: { filming: false, sport: "" } });
+            setStreamRoom(false);
+            await refresh();
+          }}
+        />
+      ) : null}
     </main>
+  );
+}
+
+function StreamDock({
+  figure,
+  name,
+  sport,
+  onOpen,
+  onStop,
+}: {
+  figure: string;
+  name: string;
+  sport: string;
+  onOpen: () => void;
+  onStop: () => void;
+}) {
+  const [pos, setPos] = useState({ x: 16, y: 110 });
+  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  return (
+    <div
+      className="fixed z-[80] w-40 overflow-hidden rounded-card border border-line bg-bg shadow-[0_0_24px_rgba(231,255,106,0.25)]"
+      style={{ left: pos.x, top: pos.y }}
+      onPointerDown={(e) => {
+        drag.current = { x: e.clientX - pos.x, y: e.clientY - pos.y, moved: false };
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        if (!drag.current) return;
+        drag.current.moved = true;
+        setPos({ x: Math.max(8, e.clientX - drag.current.x), y: Math.max(8, e.clientY - drag.current.y) });
+      }}
+      onPointerUp={() => { drag.current = null; }}
+      onDoubleClick={onOpen}
+    >
+      <div className="relative h-24 bg-surface">
+        <img src={figure} alt="" className="h-full w-full object-cover object-top" />
+        <span className="absolute top-2 left-2 rounded-full bg-line px-2 py-0.5 text-[10px] font-semibold text-bg">LIVE</span>
+        <button type="button" className="absolute top-1 right-1 grid h-6 w-6 place-items-center rounded-full bg-bg/80 text-xs" onClick={(e) => { e.stopPropagation(); onStop(); }} aria-label="Live beenden">×</button>
+      </div>
+      <div className="px-2 py-1.5">
+        <p className="truncate text-xs font-medium">{name}</p>
+        <p className="truncate text-[10px] text-muted">{sportLabel(sport) || "Dein Stream"}</p>
+      </div>
+    </div>
+  );
+}
+
+function StreamRoom({
+  boot,
+  figure,
+  sport,
+  venue,
+  onClose,
+  onStop,
+}: {
+  boot: Bootstrap;
+  figure: string;
+  sport: string;
+  venue: string;
+  onClose: () => void;
+  onStop: () => void;
+}) {
+  const [chat, setChat] = useState([
+    { id: 1, name: "Lina", text: "bin da" },
+    { id: 2, name: "Sara", text: "zeig mal den platz" },
+  ]);
+  const [text, setText] = useState("");
+  const viewers = Math.max(3, boot.followers.length + 2);
+  return (
+    <div className="fixed inset-0 z-[90] mx-auto flex w-full max-w-md flex-col bg-bg text-fg">
+      <header className="flex items-center gap-2 border-b border-border px-4 py-3">
+        <span className="rounded-full bg-line px-2 py-0.5 text-[10px] font-semibold text-bg">LIVE</span>
+        <p className="flex-1 truncate font-medium">{boot.profile.displayName}</p>
+        <span className="text-xs text-muted">{viewers} Zuschauer</span>
+        <button type="button" className="h-9 rounded-card bg-surface px-3 text-sm" onClick={onClose}>Zu</button>
+      </header>
+      <div className="relative h-52 bg-surface">
+        <img src={figure} alt="" className="h-full w-full object-cover object-top" />
+        <p className="absolute bottom-2 left-2 rounded-full bg-bg/80 px-2 py-1 text-xs">{sportLabel(sport) || "Live"}{venue ? ` · ${venue}` : ""}</p>
+      </div>
+      <div className="grid grid-cols-[1fr_auto] gap-3 border-b border-border px-4 py-3">
+        <div>
+          <p className="font-display text-2xl leading-none">{boot.profile.displayName}</p>
+          <p className="mt-1 text-xs text-muted">{boot.followers.length} Follower · Skill {boot.profile.skill} · Fairplay {boot.profile.fairplay}</p>
+        </div>
+        <button type="button" className="h-10 rounded-card bg-surface px-3 text-sm" onClick={onStop}>Live aus</button>
+      </div>
+      <ul className="flex-1 space-y-2 overflow-y-auto px-4 py-3">
+        {chat.map((line) => (
+          <li key={line.id} className="text-sm"><span className="text-line">{line.name}</span> {line.text}</li>
+        ))}
+      </ul>
+      <form
+        className="flex gap-2 border-t border-border px-4 py-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const next = text.trim();
+          if (!next) return;
+          setChat((list) => [...list, { id: Date.now(), name: boot.profile.displayName, text: next }]);
+          setText("");
+        }}
+      >
+        <input className="field" value={text} onChange={(e) => setText(e.target.value)} placeholder="Im Live-Chat schreiben" />
+        <button type="submit" className="h-12 rounded-card bg-line px-4 text-sm font-medium text-bg">Senden</button>
+      </form>
+    </div>
   );
 }
 
@@ -767,7 +937,7 @@ function Play({
       </div>
       ) : null}
       {venue && park === "teams" ? (
-        <TeamPark boot={boot} venueId={venue.id} busy={busy} onInvite={(n) => invite(n, true)} onMessage={onMessage} />
+        <TeamPark boot={boot} venueId={venue.id} busy={busy} onInvite={(n) => invite(n, true)} />
       ) : venue ? (
       <>
       <p className="mt-5 text-sm text-muted">
@@ -853,21 +1023,47 @@ function TeamPark({
   venueId,
   busy,
   onInvite,
-  onMessage,
 }: {
   boot: Bootstrap;
   venueId: string;
   busy: boolean;
   onInvite: (npc: Npc) => void;
-  onMessage: (person: { id: string; name: string }) => void;
 }) {
+  const [draft, setDraft] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+  const [sent, setSent] = useState("");
   const rows = boot.teams
     .map((team) => ({ team, count: team.plays.find((play) => play.place === venueId)?.count ?? 0 }))
     .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count);
+  const me = `user:${boot.profile.userId}`;
+
+  async function writeTeam(team: Team) {
+    const text = draft.trim();
+    if (!text) return;
+    const recipients = new Map<string, string>();
+    const ownerKey = team.ownerId.startsWith("user:") ? team.ownerId : "";
+    if (ownerKey && ownerKey !== me) recipients.set(ownerKey, team.mine ? boot.profile.displayName : "Creator");
+    for (const captain of team.members.filter((member) => member.role === "captain")) {
+      if (!captain.personKey || captain.personKey === me) continue;
+      recipients.set(captain.personKey, captain.name);
+    }
+    if (!recipients.size) {
+      setSent("Kein Empfänger.");
+      return;
+    }
+    for (const [id, name] of recipients) {
+      await sendMessage({ data: { toId: id, toName: name, body: text } });
+    }
+    setDraft("");
+    setOpen(null);
+    setSent(`${team.name}: ${recipients.size} Nachricht${recipients.size === 1 ? "" : "en"} an Creator und Kapitäne`);
+  }
+
   return (
     <div className="mt-4 space-y-3">
-      <p className="text-sm text-muted">Teams, die oft auf diesem Platz spielen. Kein 1 gegen 1, kein Schach. Darts zu zweit. Schnick bis 5, jeder gegen jeden, 5 Legs sind ein Set.</p>
+      <p className="text-sm text-muted">Teams, die oft auf diesem Platz spielen. Anschreiben geht an Creator und Kapitäne.</p>
+      {sent ? <p className="text-xs text-line">{sent}</p> : null}
       {rows.length ? rows.map(({ team, count }) => {
         const captains = team.members.filter((member) => member.role === "captain");
         const present = team.members
@@ -878,20 +1074,24 @@ function TeamPark({
             <p className="flex justify-between font-medium"><span>{team.name}</span><span className="text-sm text-muted">{count} Spiele</span></p>
             <p className="mt-1 text-xs text-muted">Creator {team.mine ? "du" : "einer"} · Kapitäne {captains.map((member) => member.name).join(", ") || "keine"}</p>
             <p className="text-xs text-muted">{team.members.map((member) => member.role === "captain" ? `${member.name} · Kapitän` : member.name).join(", ")}</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {captains.map((captain) => (
-                <button key={captain.personKey} type="button" className="tab" onClick={() => onMessage({ id: captain.personKey, name: captain.name })}>
-                  {captain.name.split(" ")[0]} schreiben
-                </button>
-              ))}
-              {present[0] ? (
-                <button type="button" disabled={busy} className="tab tab-on disabled:opacity-40" onClick={() => onInvite(present[0])}>
-                  {present[0].name.split(" ")[0]} einladen
-                </button>
-              ) : (
-                <span className="text-xs text-muted">Niemand vom Team ist eingecheckt.</span>
-              )}
-            </div>
+            {present[0] ? (
+              <button type="button" disabled={busy} className="tab tab-on mt-3 disabled:opacity-40" onClick={() => onInvite(present[0])}>
+                {present[0].name.split(" ")[0]} einladen
+              </button>
+            ) : (
+              <p className="mt-2 text-xs text-muted">Niemand vom Team ist eingecheckt.</p>
+            )}
+            {open === team.id ? (
+              <div className="mt-3 space-y-2">
+                <input className="field" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Nachricht an Creator und Kapitäne" aria-label="Nachricht" />
+                <div className="flex gap-2">
+                  <button type="button" className="h-11 flex-1 rounded-card bg-line font-medium text-bg" onClick={() => void writeTeam(team)}>Senden</button>
+                  <button type="button" className="h-11 rounded-card bg-bg px-3 text-sm" onClick={() => setOpen(null)}>Zurück</button>
+                </div>
+              </div>
+            ) : (
+              <button type="button" className="tab mt-2" onClick={() => { setOpen(team.id); setDraft(""); setSent(""); }}>Team anschreiben</button>
+            )}
           </div>
         );
       }) : <p className="text-sm text-muted">Hier spielt noch kein Team regelmäßig.</p>}
@@ -1120,7 +1320,7 @@ function HomeWait({
       </div>
       <div className="mx-5 mt-4 grid grid-cols-2 gap-2 rounded-card bg-surface p-1">
         <button type="button" disabled={locked} className={`h-12 rounded-card text-sm font-medium disabled:opacity-60 ${lane === "casual" ? "bg-line text-bg" : "text-muted"}`} onClick={() => setLane("casual")}>Casual</button>
-        <button type="button" disabled={locked} className={`h-12 rounded-card text-sm font-medium disabled:opacity-60 ${lane === "ranked" ? "bg-line text-bg" : "text-muted"}`} onClick={() => setLane("ranked")}>Rangliste</button>
+        <button type="button" disabled={locked || format === "Unbegrenzt"} className={`h-12 rounded-card text-sm font-medium disabled:opacity-60 ${lane === "ranked" ? "bg-line text-bg" : "text-muted"}`} onClick={() => setLane("ranked")}>Rangliste</button>
       </div>
       {play && found && sport ? (
         <GameRoom
@@ -1182,7 +1382,7 @@ function HomeWait({
                   key={f}
                   type="button"
                   className={`flex h-14 w-full items-center rounded-card px-4 text-left font-medium ${format === f ? "bg-line text-bg" : "bg-surface"}`}
-                  onClick={() => setFormat(f)}
+                  onClick={() => { setFormat(f); if (f === "Unbegrenzt") setLane("casual"); }}
                 >
                   {f}
                 </button>
@@ -1280,6 +1480,124 @@ function Challenge({
   );
 }
 
+type SidePerson = { key: string; name: string; src: string };
+
+function SideBoard({
+  teamMode,
+  leftName,
+  rightName,
+  people,
+  sides,
+  meKey,
+  onMove,
+}: {
+  teamMode: boolean;
+  leftName: string;
+  rightName: string;
+  people: SidePerson[];
+  sides: Record<string, "left" | "right">;
+  meKey: string;
+  onMove: (key: string, side: "left" | "right") => void;
+}) {
+  const [drag, setDrag] = useState<{ key: string; x: number } | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
+
+  function drop(key: string, clientX: number) {
+    const box = frame.current?.getBoundingClientRect();
+    if (!box) return;
+    onMove(key, clientX < box.left + box.width / 2 ? "left" : "right");
+  }
+
+  function side(key: string) {
+    return sides[key] ?? (key === meKey ? "left" : "right");
+  }
+
+  return (
+    <div ref={frame} className="grid h-72 grid-cols-2 gap-2">
+      {(["left", "right"] as const).map((lane) => (
+        <div key={lane} className={`relative flex flex-col rounded-card px-2 pt-3 ${lane === "left" ? "bg-line/10" : "bg-surface"}`}>
+          <p className="text-center text-xs font-medium">{lane === "left" ? leftName : rightName}</p>
+          <div className="mt-2 flex flex-1 items-end justify-center gap-1 overflow-hidden">
+            {people.filter((p) => side(p.key) === lane).map((p) => (
+              <button
+                key={p.key}
+                type="button"
+                className="flex flex-col items-center"
+                style={{ transform: drag?.key === p.key ? `translateX(${drag.x}px)` : undefined }}
+                onPointerDown={(e) => {
+                  if (teamMode) return;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setDrag({ key: p.key, x: 0 });
+                }}
+                onPointerMove={(e) => {
+                  if (teamMode || drag?.key !== p.key) return;
+                  setDrag({ key: p.key, x: e.movementX + (drag?.x ?? 0) });
+                }}
+                onPointerUp={(e) => {
+                  if (teamMode) return;
+                  drop(p.key, e.clientX);
+                  setDrag(null);
+                }}
+              >
+                <img src={p.src} alt="" className="figure-shot h-36 w-16 object-contain object-bottom" />
+                <span className="text-[11px]">{p.name}</span>
+              </button>
+            ))}
+          </div>
+          {!teamMode ? <p className="pb-2 text-center text-[10px] text-muted">Ziehen</p> : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function refPlayersOk(match: Bootstrap["matches"][number], me: string) {
+  if (!match.refereeKey) return true;
+  const needed = match.host ? [me] : [];
+  if (match.opponentKey?.startsWith("user:")) needed.push(match.opponentKey);
+  if (!match.host) needed.push(me);
+  const accepted = new Set((match.refOk ?? "").split(",").filter(Boolean));
+  return needed.every((key) => accepted.has(key));
+}
+
+function LivePoll({ matchId }: { matchId: number }) {
+  const [polls, setPolls] = useState<{ id: number; question: string; author: string; votes: { choice: string; n: number }[] }[]>([]);
+  const choices = ["Punkt gilt", "Punkt gilt nicht", "Foul", "Wiederholung"];
+  async function load() {
+    setPolls(await listPolls({ data: matchId }));
+  }
+  useEffect(() => {
+    void load();
+  }, [matchId]);
+  return (
+    <div className="space-y-2 rounded-card bg-surface p-3">
+      <p className="text-xs text-muted">Live-Chat · Situation</p>
+      <div className="flex flex-wrap gap-2">
+        {choices.map((choice) => (
+          <button key={choice} type="button" className="h-9 rounded-card bg-bg px-3 text-xs" onClick={async () => { await createPoll({ data: { matchId, question: choice } }); await load(); }}>
+            {choice}
+          </button>
+        ))}
+      </div>
+      {polls.map((poll) => (
+        <div key={poll.id} className="rounded-card bg-bg px-3 py-2">
+          <p className="text-sm">{poll.author}: {poll.question}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {choices.map((choice) => {
+              const count = poll.votes.find((v) => v.choice === choice)?.n ?? 0;
+              return (
+                <button key={choice} type="button" className="h-8 rounded-card bg-surface px-2 text-xs" onClick={async () => { await votePoll({ data: { pollId: poll.id, choice } }); await load(); }}>
+                  {choice} {count}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Room({
   boot,
   match,
@@ -1292,6 +1610,7 @@ function Room({
   onAccept,
   onReady,
   onReferee,
+  onAcceptRef,
   onStart,
   onSend,
   onAbort,
@@ -1308,6 +1627,7 @@ function Room({
   onAccept: () => void;
   onReady: (who: "host" | "guest" | "ref") => void;
   onReferee: (key: string, name: string) => void;
+  onAcceptRef: () => void;
   onStart: () => void;
   onSend: (score: string, winner: "me" | "opponent") => void;
   onAbort: () => void;
@@ -1316,7 +1636,7 @@ function Room({
   const [score, setScore] = useState("");
   const [winner, setWinner] = useState<"me" | "opponent">("me");
   const [rules, setRules] = useState(false);
-  const [pickMore, setPickMore] = useState(false);
+  const [pickRef, setPickRef] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [agreed, setAgreed] = useState<Record<string, string>>({});
@@ -1336,6 +1656,50 @@ function Room({
   const guestFigure = FIGURES.find((f) => f.id === guest?.figureId) ?? FIGURES[1];
   const others = boot.npcs.filter((n) => `npc:${n.id}` !== match.opponentKey && `npc:${n.id}` !== match.refereeKey);
   const extra = boot.matches.filter((m) => m.host && m.id !== match.id && (m.status === "invited" || m.status === "lobby"));
+  const clockMode = (format || match.format) === "Around the Clock";
+  const clockRanked = clockMode && (mode === "ranked" || match.mode === "ranked");
+  const clockOpen = clockMode && !clockRanked;
+  const players = 2 + extra.length;
+  const sideFormat = /2 gegen 2|Duo|Lattenschießen|Horse/.test(format || match.format);
+  const sideMatch = teamMode || sideFormat;
+  const myTeam = boot.teams.find((t) => t.mine) ?? boot.teams.find((t) => t.members.some((m) => m.personKey === me)) ?? null;
+  const oppTeam = boot.teams.find((t) => t.id !== myTeam?.id && t.members.some((m) => m.personKey === match.opponentKey || m.name === match.opponentLabel)) ?? null;
+  const sidePeople: SidePerson[] = teamMode
+    ? [
+        ...(myTeam?.members ?? [{ personKey: me, name: "Du", role: "captain" as const }]).map((m, i) => ({
+          key: m.personKey || m.name,
+          name: m.personKey === me ? "Du" : m.name.split(" ")[0],
+          src: FIGURES[i % FIGURES.length].src,
+        })),
+        ...(oppTeam?.members ?? [{ personKey: match.opponentKey || match.opponentLabel, name: match.opponentLabel, role: "captain" as const }]).map((m, i) => ({
+          key: m.personKey || m.name,
+          name: m.name.split(" ")[0],
+          src: FIGURES[(i + 1) % FIGURES.length].src,
+        })),
+      ]
+    : [
+        { key: me, name: "Du", src: meFigure.src },
+        { key: match.opponentKey || match.opponentLabel, name: match.opponentLabel.split(" ")[0], src: guestFigure.src },
+        ...extra.map((m, i) => {
+          const npc = boot.npcs.find((n) => `npc:${n.id}` === m.opponentKey);
+          return { key: m.opponentKey || m.opponentLabel, name: m.opponentLabel.split(" ")[0], src: FIGURES.find((f) => f.id === npc?.figureId)?.src ?? FIGURES[(i + 2) % FIGURES.length].src };
+        }),
+      ];
+  const [sides, setSides] = useState<Record<string, "left" | "right">>({});
+  function sideOf(key: string) {
+    if (teamMode) {
+      if (myTeam?.members.some((m) => m.personKey === key || m.name === key)) return "left";
+      return "right";
+    }
+    if (sides[key]) return sides[key];
+    return key === me ? "left" : "right";
+  }
+  function moveSide(key: string, side: "left" | "right") {
+    if (teamMode) return;
+    setSides((prev) => ({ ...prev, [key]: side }));
+  }
+  const leftName = teamMode ? myTeam?.name ?? "Dein Team" : "Links";
+  const rightName = teamMode ? oppTeam?.name ?? match.opponentLabel : "Rechts";
   const [sport, setSport] = useState("");
   const [format, setFormat] = useState("");
   const [mode, setMode] = useState<"ranked" | "casual">("casual");
@@ -1380,6 +1744,17 @@ function Room({
       <div className="mt-5 flex-1 space-y-3 overflow-y-auto px-5 pb-8">
       {waiting ? (
         <>
+          {sideMatch ? (
+            <SideBoard
+              teamMode={teamMode}
+              leftName={leftName}
+              rightName={rightName}
+              people={sidePeople}
+              sides={Object.fromEntries(sidePeople.map((p) => [p.key, sideOf(p.key)]))}
+              meKey={me}
+              onMove={moveSide}
+            />
+          ) : (
           <div className="relative flex h-64 items-end justify-center gap-8">
             <button type="button" onClick={() => agree("host")} className="relative flex flex-col items-center">
               <span className={`absolute -top-3 h-4 w-4 rounded-full ${hostOk ? "bg-line shadow-[0_0_16px_4px] shadow-line" : "bg-border"}`} />
@@ -1392,6 +1767,7 @@ function Room({
               <span className="text-xs">{match.opponentLabel.split(" ")[0]}</span>
             </button>
           </div>
+          )}
           <button type="button" onClick={() => setSetupOpen(true)} className="flex w-full items-center justify-between rounded-card bg-surface px-4 py-4 text-left">
             <span>
               <span className="block text-xs text-muted">Spielmodus</span>
@@ -1401,16 +1777,37 @@ function Room({
               {mode === "ranked" ? "Rangliste" : "Casual"}
             </span>
           </button>
-          <div className="space-y-2">
-            <p className="text-xs text-muted">Tipp den Avatar für Ready. Der Kreis leuchtet.</p>
-          </div>
-          {match.host ? (
+          {sideMatch ? <p className="text-xs text-muted">{teamMode ? "Teams stehen fest." : "Zieh dich auf eine Seite. Wie bei FIFA."}</p> : <p className="text-xs text-muted">Tipp den Avatar für Ready. Der Kreis leuchtet.</p>}
+          {match.host && clockOpen ? (
+            <button type="button" className="flex w-full items-center justify-between rounded-card bg-surface px-4 py-3 text-left" onClick={() => setPickMore((v) => !v)}>
+              <span className="font-medium">Beitreten, bis 6</span>
+              <span className="text-line">{pickMore ? "–" : "+"}</span>
+            </button>
+          ) : match.host && !clockRanked ? (
             <button type="button" className="flex w-full items-center justify-between rounded-card bg-surface px-4 py-3 text-left" onClick={() => setPickMore((v) => !v)}>
               <span className="font-medium">Weitere einladen</span>
               <span className="text-line">{pickMore ? "–" : "+"}</span>
             </button>
           ) : null}
-          {pickMore ? (
+          {clockRanked ? <p className="text-xs text-muted">Around the Clock Rangliste ist 1 gegen 1.</p> : null}
+          {clockOpen ? <p className="text-xs text-muted">Casual vor Ort: QR oder engere Freunde, höchstens 6. Casual online bleibt 1 gegen 1.</p> : null}
+          {pickMore && clockOpen ? (
+            <ul className="space-y-2">
+              {boot.closeFriends.filter((p) => p.id !== me && !extra.some((m) => m.opponentKey === p.id)).map((p) => (
+                <li key={p.id} className="flex items-center gap-3 rounded-card bg-surface p-2">
+                  <span className="flex-1 text-sm">{p.name}</span>
+                  <button type="button" disabled={players >= 6} className="h-10 rounded-card bg-line px-3 text-sm font-medium text-bg disabled:opacity-40" onClick={() => onInviteMore({ id: p.id.replace(/^npc:/, ""), name: p.name, figureId: "nova", venueId: "", fairplay: 0, skill: 0, votes: 0, live: false, sport: "" })}>Einladen</button>
+                </li>
+              ))}
+              {checked.map((n) => (
+                <li key={n.id} className="flex items-center gap-3 rounded-card bg-surface p-2">
+                  <img src={FIGURES.find((f) => f.id === n.figureId)?.src} alt="" className="h-12 w-10 rounded-card object-cover" />
+                  <span className="flex-1 text-sm">{n.name}</span>
+                  <button type="button" disabled={players >= 6} className="h-10 rounded-card bg-line px-3 text-sm font-medium text-bg disabled:opacity-40" onClick={() => onInviteMore(n)}>Einladen</button>
+                </li>
+              ))}
+            </ul>
+          ) : pickMore ? (
             <ul className="space-y-2">
               {checked.map((n) => (
                 <li key={n.id} className="flex items-center gap-3 rounded-card bg-surface p-2">
@@ -1426,15 +1823,44 @@ function Room({
             <span className="text-muted">{rules ? "–" : "+"}</span>
           </button>
           {rules ? <p className="rounded-card bg-surface px-4 py-3 text-sm">{scoreRule(sport || match.sport, format || match.format).text}</p> : null}
-          <div className="space-y-2">
-            <p className="text-xs text-muted">Ready gilt für {sportLabel(sport)} · {format} · {mode === "ranked" ? "Rangliste" : "Casual"}</p>
-          </div>
           {match.host ? (
-            <button type="button" disabled={!hostOk || !guestOk} className="h-14 w-full rounded-card bg-line font-medium text-bg disabled:opacity-40" onClick={onStart}>
+            <button type="button" className="flex w-full items-center justify-between rounded-card bg-surface px-4 py-3 text-left" onClick={() => setPickRef((v) => !v)}>
+              <span className="font-medium">{match.refereeName ? `Schiri ${match.refereeName}` : "Schiedsrichter einladen"}</span>
+              <span className="text-line">{pickRef ? "–" : "+"}</span>
+            </button>
+          ) : null}
+          {pickRef && !match.refereeKey ? (
+            <ul className="space-y-2">
+              {checked.map((n) => (
+                <li key={n.id} className="flex items-center gap-3 rounded-card bg-surface p-2">
+                  <img src={FIGURES.find((f) => f.id === n.figureId)?.src} alt="" className="h-12 w-10 rounded-card object-cover" />
+                  <span className="flex-1 text-sm">{n.name}</span>
+                  <button type="button" className="h-10 rounded-card bg-line px-3 text-sm font-medium text-bg" onClick={() => onReferee(`npc:${n.id}`, n.name)}>Als Schiri</button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {match.refereeKey ? (
+            <div className="rounded-card bg-surface px-4 py-3">
+              <p className="text-sm">Schiri {match.refereeName}. Alle Spieler müssen zustimmen.</p>
+              {(() => {
+                const needed = match.host ? [me] : [];
+                if (match.opponentKey?.startsWith("user:")) needed.push(match.opponentKey);
+                if (!match.host) needed.push(me);
+                const accepted = new Set((match.refOk ?? "").split(",").filter(Boolean));
+                const mine = accepted.has(me);
+                return mine ? <p className="mt-2 text-xs text-line">Du hast den Schiri akzeptiert.</p> : (
+                  <button type="button" className="mt-2 h-10 rounded-card bg-line px-3 text-sm font-medium text-bg" onClick={onAcceptRef}>Schiri akzeptieren</button>
+                );
+              })()}
+            </div>
+          ) : null}
+          {match.host ? (
+            <button type="button" disabled={!hostOk || !guestOk || !refPlayersOk(match, me)} className="h-14 w-full rounded-card bg-line font-medium text-bg disabled:opacity-40" onClick={onStart}>
               Spiel starten
             </button>
           ) : (
-            <p className="text-sm text-muted">Alle müssen zustimmen. Dann startet der Gastgeber.</p>
+            <p className="text-sm text-muted">Alle müssen den Schiri und den Modus akzeptieren. Dann startet der Gastgeber.</p>
           )}
         </>
       ) : null}
@@ -1456,6 +1882,7 @@ function Room({
           ) : (
             <p className="text-sm text-muted">Die Zeit läuft. Der Gastgeber schickt das Ergebnis, du bestätigst es im Messenger.</p>
           )}
+          {filming ? <LivePoll matchId={match.id} /> : null}
           <button type="button" className="h-12 w-full rounded-card bg-surface text-sm" onClick={onAbort}>Abbrechen</button>
           <p className="text-xs text-muted">Kein Fairplay? Abbrechen öffnet danach die Bewertung.</p>
         </div>
@@ -1500,13 +1927,13 @@ function Room({
           {sport ? (
             <div className="flex flex-wrap gap-2">
               {formats.map((f) => (
-                <button key={f} type="button" className={format === f ? "tab tab-on" : "tab"} onClick={() => { setFormat(f); setAgreed({}); onSetup(sport, f, mode); }}>{f}</button>
+                <button key={f} type="button" className={format === f ? "tab tab-on" : "tab"} onClick={() => { const next = f === "Unbegrenzt" ? "casual" : mode; setFormat(f); if (f === "Unbegrenzt") setMode("casual"); setAgreed({}); onSetup(sport, f, next); }}>{f}</button>
               ))}
             </div>
           ) : <p className="text-sm text-muted">Erst eine Sportart.</p>}
           <div className="grid grid-cols-2 gap-2">
             <button type="button" disabled={!sport} className={`h-12 rounded-card text-sm ${mode === "casual" ? "bg-line text-bg" : "bg-bg"}`} onClick={() => { setMode("casual"); setAgreed({}); if (sport) onSetup(sport, format, "casual"); }}>Casual</button>
-            <button type="button" disabled={!sport} className={`h-12 rounded-card text-sm ${mode === "ranked" ? "bg-line text-bg" : "bg-bg"}`} onClick={() => { setMode("ranked"); setAgreed({}); if (sport) onSetup(sport, format, "ranked"); }}>Rangliste</button>
+            <button type="button" disabled={!sport || format === "Unbegrenzt"} className={`h-12 rounded-card text-sm disabled:opacity-40 ${mode === "ranked" ? "bg-line text-bg" : "bg-bg"}`} onClick={() => { setMode("ranked"); setAgreed({}); if (sport) onSetup(sport, format, "ranked"); }}>Rangliste</button>
           </div>
           <button type="button" disabled={!sport || !format} className="h-12 w-full rounded-card bg-line font-medium text-bg disabled:opacity-40" onClick={() => setSetupOpen(false)}>Fertig</button>
         </Sheet>
@@ -2465,6 +2892,78 @@ function Teams({ boot, here, onChange, onProfile }: { boot: Bootstrap; here: { l
           </ul>
         </Sheet>
       ) : null}
+    </section>
+  );
+}
+
+function SettingsView({
+  boot,
+  locMode,
+  onLoc,
+  onName,
+}: {
+  boot: Bootstrap;
+  locMode: "demo" | "gps";
+  onLoc: (mode: "demo" | "gps") => void;
+  onName: (name: string) => Promise<void>;
+}) {
+  const [name, setName] = useState(boot.profile.displayName);
+  const [saved, setSaved] = useState("");
+  const [notify, setNotify] = useState(true);
+  const [sound, setSound] = useState(true);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setNotify(localStorage.getItem("jobo-notify") !== "0");
+    setSound(localStorage.getItem("jobo-sound") !== "0");
+  }, []);
+  function toggle(key: "jobo-notify" | "jobo-sound", value: boolean) {
+    localStorage.setItem(key, value ? "1" : "0");
+    if (key === "jobo-notify") setNotify(value);
+    else setSound(value);
+  }
+  return (
+    <section className="px-4 pt-6 pb-28">
+      <h1 className="font-display text-4xl leading-none">Setup</h1>
+      <p className="mt-2 text-sm text-muted">Konto, Standort, Hinweise.</p>
+      <form
+        className="mt-6 space-y-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const next = name.trim();
+          if (!next) return;
+          await onName(next);
+          setSaved("Name gespeichert");
+        }}
+      >
+        <label className="text-xs text-muted" htmlFor="jobo-name">Anzeigename</label>
+        <div className="flex gap-2">
+          <input id="jobo-name" className="field" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} />
+          <button type="submit" className="h-12 rounded-card bg-line px-4 font-medium text-bg">Speichern</button>
+        </div>
+      </form>
+      {saved ? <p className="mt-2 text-xs text-line">{saved}</p> : null}
+      <p className="mt-6 text-xs text-muted">Standort</p>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <button type="button" className={`h-12 rounded-card text-sm font-medium ${locMode === "demo" ? "bg-line text-bg" : "bg-surface"}`} onClick={() => onLoc("demo")}>Demo-Platz</button>
+        <button type="button" className={`h-12 rounded-card text-sm font-medium ${locMode === "gps" ? "bg-line text-bg" : "bg-surface"}`} onClick={() => onLoc("gps")}>Mein GPS</button>
+      </div>
+      <p className="mt-2 text-xs text-muted">{locMode === "demo" ? "Check-in am Bolzplatz, auch ohne echten Standort." : "Check-in nur, wenn du wirklich auf einem Platz stehst."}</p>
+      <p className="mt-6 text-xs text-muted">Hinweise</p>
+      <div className="mt-2 space-y-2">
+        <button type="button" className="flex h-12 w-full items-center justify-between rounded-card bg-surface px-4 text-sm" onClick={() => toggle("jobo-notify", !notify)}>
+          <span>Benachrichtigungen</span>
+          <span className={notify ? "text-line" : "text-muted"}>{notify ? "An" : "Aus"}</span>
+        </button>
+        <button type="button" className="flex h-12 w-full items-center justify-between rounded-card bg-surface px-4 text-sm" onClick={() => toggle("jobo-sound", !sound)}>
+          <span>Töne</span>
+          <span className={sound ? "text-line" : "text-muted"}>{sound ? "An" : "Aus"}</span>
+        </button>
+      </div>
+      <p className="mt-6 text-xs text-muted">Über</p>
+      <div className="mt-2 rounded-card bg-surface px-4 py-3 text-sm">
+        <p>JoBo Prototyp</p>
+        <p className="mt-1 text-xs text-muted">Nur Ranglistenspiele zählen für Elo. Avatar änderst du in der Lobby.</p>
+      </div>
     </section>
   );
 }

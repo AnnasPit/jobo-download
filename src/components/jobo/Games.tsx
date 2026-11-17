@@ -281,14 +281,11 @@ function Rps({
 }
 
 const CHESS_TIMES: Record<string, { minutes: number; inc: number; unlimited: boolean }> = {
-  "Bullet 1+0": { minutes: 1, inc: 0, unlimited: false },
+  "Bullet 1min": { minutes: 1, inc: 0, unlimited: false },
   "Blitz 3+2": { minutes: 3, inc: 2, unlimited: false },
-  "Blitz 5+0": { minutes: 5, inc: 0, unlimited: false },
-  "Rapid 10+0": { minutes: 10, inc: 0, unlimited: false },
   "Rapid 15+10": { minutes: 15, inc: 10, unlimited: false },
-  "Klassisch 90+30": { minutes: 90, inc: 30, unlimited: false },
+  Klassisch: { minutes: 90, inc: 30, unlimited: false },
   Unbegrenzt: { minutes: 0, inc: 0, unlimited: true },
-  Individuell: { minutes: 10, inc: 0, unlimited: false },
 };
 
 function Chess({
@@ -304,14 +301,11 @@ function Chess({
   startFormat?: string;
   onSaved: Props["onSaved"];
 }) {
-  const [format, setFormat] = useState(startFormat && CHESS_TIMES[startFormat] ? startFormat : "Blitz 5+0");
-  const preset = CHESS_TIMES[format] ?? CHESS_TIMES["Blitz 5+0"];
-  const [customMin, setCustomMin] = useState(10);
-  const [customInc, setCustomInc] = useState(0);
-  const [customFree, setCustomFree] = useState(false);
-  const unlimited = format === "Unbegrenzt" || (format === "Individuell" && customFree);
-  const minutes = format === "Individuell" ? customMin : preset.minutes;
-  const inc = format === "Individuell" ? customInc : preset.inc;
+  const [format, setFormat] = useState(startFormat && CHESS_TIMES[startFormat] ? startFormat : "Blitz 3+2");
+  const preset = CHESS_TIMES[format] ?? CHESS_TIMES["Blitz 3+2"];
+  const unlimited = format === "Unbegrenzt";
+  const minutes = preset.minutes;
+  const inc = preset.inc;
   const [white, setWhite] = useState(minutes * 60);
   const [black, setBlack] = useState(minutes * 60);
   const [pos, setPos] = useState<Pos>(() => startPos());
@@ -408,17 +402,6 @@ function Chess({
           ))}
         </div>
       )}
-      {format === "Individuell" ? (
-        <div className="grid grid-cols-3 gap-2">
-          <label className="text-xs text-muted">Minuten
-            <input className="field mt-1" type="number" min={0} value={customMin} onChange={(e) => setCustomMin(Math.max(0, Number(e.target.value) || 0))} />
-          </label>
-          <label className="text-xs text-muted">Inkrement
-            <input className="field mt-1" type="number" min={0} value={customInc} onChange={(e) => setCustomInc(Math.max(0, Number(e.target.value) || 0))} />
-          </label>
-          <button type="button" className={customFree ? "tab tab-on" : "tab"} onClick={() => setCustomFree((v) => !v)}>{customFree ? "Unbegrenzt" : "Mit Uhr"}</button>
-        </div>
-      ) : null}
       <div className="flex justify-between text-sm">
         <span className={pos.t === "w" ? "text-line" : "text-muted"}>Weiß {unlimited ? "∞" : show(white)}</span>
         <span className={pos.t === "b" ? "text-line" : "text-muted"}>Schwarz {unlimited ? "∞" : show(black)}</span>
@@ -573,6 +556,12 @@ function BoardFace({ onHit }: { onHit: (label: string, value: number, n: number)
   );
 }
 
+const CLOCK = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 25, 50];
+
+function clockStart(format?: string) {
+  return format === "Around the Clock" ? 0 : 501;
+}
+
 function Darts({
   opponent,
   vsComputer,
@@ -588,32 +577,36 @@ function Darts({
 }) {
   const [format, setFormat] = useState<"501" | "Around the Clock">(startFormat === "Around the Clock" ? "Around the Clock" : "501");
   const clock = format === "Around the Clock";
-  const [me, setMe] = useState(501);
-  const [them, setThem] = useState(501);
+  const [me, setMe] = useState(clockStart(startFormat));
+  const [them, setThem] = useState(clockStart(startFormat));
   const [turn, setTurn] = useState<"me" | "them">("me");
   const [hits, setHits] = useState<{ label: string; value: number }[]>([]);
   const [note, setNote] = useState("Tippe jedes Feld, das du getroffen hast. Höchstens drei.");
   const [winner, setWinner] = useState<"me" | "opponent" | "">("");
 
-  function target(n: number) {
-    return n >= 21 ? "Bull" : String(n);
-  }
+function clockLabel(index: number) {
+  return index >= CLOCK.length ? "Fertig" : String(CLOCK[index]);
+}
 
-  function clockHit(current: number, raw: number) {
-    return current === raw || (current === 21 && raw === 25) ? current + 1 : current;
-  }
+function clockStep(index: number, n: number, mult: 1 | 2 | 3) {
+  if (index >= CLOCK.length) return index;
+  const current = CLOCK[index];
+  const hit = n === 25 && mult === 2 ? 50 : n;
+  if (hit !== current) return index;
+  return Math.min(CLOCK.length, index + mult);
+}
 
-  function addHit(label: string, value: number) {
+  function addHit(label: string, value: number, n = value) {
     if (winner || hits.length >= 3) return;
     setHits((list) => [...list, { label, value }]);
-    if (clock) {
-      const current = turn === "me" ? me : them;
-      const next = clockHit(current, value);
-      if (turn === "me") setMe(next);
-      else setThem(next);
-      setNote(next !== current ? `Getroffen. Weiter ${target(next)}.` : "Daneben.");
-      if (next > 21) setWinner(turn === "me" ? "me" : "opponent");
-    }
+    if (!clock) return;
+    const mult: 1 | 2 | 3 = label.startsWith("T") ? 3 : label.startsWith("D") || (n === 25 && value === 50) ? 2 : 1;
+    const current = turn === "me" ? me : them;
+    const next = clockStep(current, n, mult);
+    if (turn === "me") setMe(next);
+    else setThem(next);
+    setNote(next !== current ? `Getroffen. Weiter ${clockLabel(next)}.` : "Daneben.");
+    if (next >= CLOCK.length) setWinner(turn === "me" ? "me" : "opponent");
   }
 
   function commit() {
@@ -622,11 +615,11 @@ function Darts({
       setHits([]);
       if (turn === "me") {
         setTurn("them");
-        if (vsComputer && me <= 21) {
-          const cpu = clockHit(them, Math.random() > 0.4 ? them : 0);
+        if (vsComputer && me < CLOCK.length) {
+          const cpu = clockStep(them, CLOCK[them] ?? 0, Math.random() > 0.35 ? 1 : 2);
           window.setTimeout(() => {
             setThem(cpu);
-            if (cpu > 21) setWinner("opponent");
+            if (cpu >= CLOCK.length) setWinner("opponent");
             else setTurn("me");
           }, 400);
         }
@@ -664,8 +657,8 @@ function Darts({
 
   function pick(next: "501" | "Around the Clock") {
     setFormat(next);
-    setMe(next === "501" ? 501 : 1);
-    setThem(next === "501" ? 501 : 1);
+    setMe(next === "501" ? 501 : 0);
+    setThem(next === "501" ? 501 : 0);
     setTurn("me");
     setWinner("");
     setHits([]);
@@ -683,17 +676,17 @@ function Darts({
       <div className="grid grid-cols-2 gap-2">
         <div className={`rounded-card p-3 ${turn === "me" && !winner ? "outline outline-line" : ""} bg-surface`}>
           <p className="text-xs text-muted">Du</p>
-          <p className="font-display text-4xl">{clock ? target(me) : me}</p>
+          <p className="font-display text-4xl">{clock ? clockLabel(me) : me}</p>
         </div>
         <div className={`rounded-card p-3 ${turn === "them" && !winner ? "outline outline-line" : ""} bg-surface`}>
           <p className="text-xs text-muted">{opponent}</p>
-          <p className="font-display text-4xl">{clock ? target(them) : them}</p>
+          <p className="font-display text-4xl">{clock ? clockLabel(them) : them}</p>
         </div>
       </div>
       <p className="min-h-6 text-sm text-muted">{note}</p>
       {!winner && (turn === "me" || !vsComputer) ? (
         <>
-          <BoardFace onHit={(label, value, n) => addHit(clock ? String(n) : label, clock ? n : value)} />
+          <BoardFace onHit={(label, value, n) => addHit(clock ? label : label, clock ? value : value, n)} />
           <p className="text-sm">{hits.length ? hits.map((h) => h.label).join(" · ") : "Noch kein Treffer"}</p>
           <div className="flex gap-2">
             <button type="button" className="h-12 flex-1 rounded-card bg-surface" onClick={() => setHits([])}>Zurück</button>
@@ -712,7 +705,7 @@ function Darts({
               mode,
               opponentLabel: opponent,
               opponentKey: null,
-              score: clock ? `${target(me)} zu ${target(them)}` : `${501 - me} zu ${501 - them}`,
+              score: clock ? `${clockLabel(me)} zu ${clockLabel(them)}` : `${501 - me} zu ${501 - them}`,
               winner,
               aborted: false,
               vsComputer,
