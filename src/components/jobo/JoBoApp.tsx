@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { House, LogOut, MessageCircle, MessagesSquare, Settings, Trophy, Users } from "lucide-react";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
-import { DEMO_POSITION, FIGURES, RULES, SPORTS, TEAM_FORMATS, haversine, scoreRule, sportLabel, teamSports } from "@/lib/jobo/catalog";
+import { DEMO_POSITION, FIGURES, SPORTS, TEAM_FORMATS, haversine, scoreRule, sportLabel, teamSports } from "@/lib/jobo/catalog";
 import {
   addTeammate,
   createTeam,
@@ -45,13 +45,19 @@ import { JoinSheet, QrSheet } from "@/components/jobo/QrSheet";
 import { Social } from "@/components/jobo/Social";
 import type { QrPerson } from "@/lib/jobo/qr";
 
-type View = "lobby" | "play" | "social" | "ranks" | "teams" | "settings";
+type View = "lobby" | "play" | "social" | "ranks" | "teams" | "settings" | "garten";
 
 export function JoBoApp() {
   const { user } = useCurrentUserState();
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [error, setError] = useState("");
   const [view, setView] = useState<View>("lobby");
+  const [liquid, setLiquid] = useState(0);
+  function go(next: View) {
+    if (next === view) return;
+    setLiquid((n) => n + 1);
+    setView(next);
+  }
   const [pos, setPos] = useState({ ...DEMO_POSITION, real: false });
   const [rival, setRival] = useState<Npc | null>(null);
   const [rivalKey, setRivalKey] = useState<string | null>(null);
@@ -66,6 +72,7 @@ export function JoBoApp() {
   const [mailPeer, setMailPeer] = useState<{ id: string; name: string } | null>(null);
   const [lobbyId, setLobbyId] = useState<number | null>(null);
   const [teamLobby, setTeamLobby] = useState(false);
+  const [playReady, setPlayReady] = useState(false);
   const [playSport, setPlaySport] = useState<string | null>(null);
   const [fairOpen, setFairOpen] = useState(false);
   const [skillOpen, setSkillOpen] = useState(false);
@@ -175,7 +182,7 @@ export function JoBoApp() {
     );
   }
 
-  const figure = FIGURES.find((f) => f.id === boot.profile.figureId) ?? FIGURES[0];
+  const figure = FIGURES.find((f) => f.id === boot.profile.figureId);
   const myTeam = boot.teams.find((t) => t.mine) ?? boot.teams.find((t) => t.members.some((m) => m.personKey === `user:${boot.profile.userId}`)) ?? null;
   const venue = boot.venues.find((v) => v.id === boot.checkinVenueId) ?? null;
   const openRate = boot.matches.find((m) => m.score !== "seed" && !m.rated && !m.vsComputer && (m.status === "closed" || m.status === "aborted" || m.status === "void"));
@@ -195,7 +202,7 @@ export function JoBoApp() {
   return (
     <main className="mx-auto min-h-screen w-full max-w-md bg-bg text-fg">
       {view === "lobby" ? (
-        <section className="relative h-screen overflow-hidden">
+        <section key={liquid} className="liquid-enter relative h-screen overflow-hidden">
           <header className="relative z-10 flex items-center gap-3 px-4 pt-4">
             <Minimap here={pos} venues={boot.venues} real={pos.real} onOpen={() => setMapOpen(true)} />
             <div className="min-w-0 flex-1 space-y-1.5">
@@ -206,21 +213,13 @@ export function JoBoApp() {
           </header>
           <button
             type="button"
-            onClick={() => setFiguresOpen(true)}
-            className="absolute inset-x-0 top-32 bottom-20 z-0 mx-auto w-full"
-            aria-label="Avatar ändern"
-          >
-            <img src={figure.src} alt="" className="figure-shot pointer-events-none h-full w-full object-contain object-bottom" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setView("play")}
+            onClick={() => { setPlayReady(false); go("play"); }}
             className="absolute right-4 bottom-24 z-10 grid h-16 w-16 place-items-center rounded-full bg-line text-xs font-semibold text-bg"
           >
             Raum
           </button>
           {myTeam ? (
-            <button type="button" onClick={() => setView("teams")} className="absolute left-4 bottom-24 z-10" aria-label={myTeam.name}>
+            <button type="button" onClick={() => go("teams")} className="absolute left-4 bottom-24 z-10" aria-label={myTeam.name}>
               <Crest logo={myTeam.logo} name={myTeam.name} />
             </button>
           ) : null}
@@ -286,13 +285,44 @@ export function JoBoApp() {
         </Sheet>
       ) : null}
 
-      {view === "play" ? (
+      {view === "play" && !playReady ? (
+        <div key={liquid} className="liquid-enter px-4 pt-6 pb-28">
+          <div className="flex items-center justify-between">
+            <h1 className="font-display text-4xl">Vorzimmer</h1>
+            <button type="button" className="text-sm text-muted" onClick={() => go("lobby")}>Zurück</button>
+          </div>
+          <p className="mt-2 text-sm text-muted">Nahe Spielplätze. Check-in nur in Reichweite.</p>
+          <div className="mt-4 space-y-2">
+            {boot.venues.map((v) => {
+              const near = haversine(pos, v) <= v.radiusM;
+              const count = boot.npcs.filter((n) => n.venueId === v.id).length;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  disabled={!near}
+                  onClick={() => { void checkIn(v.id); setPlayReady(true); }}
+                  className={`w-full rounded-card px-4 py-3 text-left ${near ? "bg-surface" : "bg-surface/50 text-muted"}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium">{v.name}</span>
+                    <span className="text-xs">{near ? "in Reichweite" : "zu weit"}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-muted">{v.sports} · {count} Spieler</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+      {view === "play" && playReady ? (
+        <div key={liquid} className="liquid-enter">
         <Play
           boot={boot}
           venueId={venue?.id ?? null}
           canCheckin={here.length > 0}
           onCheckin={() => void onCheckin()}
-          onAvatar={() => setFiguresOpen(true)}
+          onAvatar={() => undefined}
           onLeave={async () => {
             await setCheckin({ data: null });
             await refresh();
@@ -337,9 +367,11 @@ export function JoBoApp() {
           onSaved={(input) => void finishMatch({ ...input, place: venue?.id ?? "zuhause" })}
           onProfile={setProfileName}
         />
+        </div>
       ) : null}
 
       {view === "social" ? (
+        <div key={liquid} className="liquid-enter">
         <Social
           boot={boot}
           onChange={refresh}
@@ -350,10 +382,22 @@ export function JoBoApp() {
             await refresh();
           }}
         />
+        </div>
       ) : null}
-      {view === "ranks" ? <Ranks boot={boot} onProfile={setProfileName} onChange={refresh} /> : null}
-      {view === "teams" ? <Teams boot={boot} here={pos} onChange={refresh} onProfile={setProfileName} /> : null}
+      {view === "ranks" ? <div key={liquid} className="liquid-enter"><Ranks boot={boot} onProfile={setProfileName} onChange={refresh} /></div> : null}
+      {view === "teams" ? <div key={liquid} className="liquid-enter"><Teams boot={boot} here={pos} onChange={refresh} onProfile={setProfileName} /></div> : null}
+      {view === "garten" ? (
+        <div key={liquid} className="liquid-enter px-4 pt-6 pb-28">
+          <div className="flex items-center justify-between">
+            <h1 className="font-display text-4xl">Garten</h1>
+            <button type="button" className="text-sm text-muted" onClick={() => go("lobby")}>Zurück</button>
+          </div>
+          <p className="mt-2 text-sm text-muted">Würfel platzieren. Inventar unten.</p>
+          <GartenGrid />
+        </div>
+      ) : null}
       {view === "settings" ? (
+        <div key={liquid} className="liquid-enter">
         <SettingsView
           boot={boot}
           locMode={locMode}
@@ -366,6 +410,7 @@ export function JoBoApp() {
             await refresh();
           }}
         />
+        </div>
       ) : null}
 
       <button
@@ -390,7 +435,7 @@ export function JoBoApp() {
             ["settings", "Setup", Settings],
           ] as const
         ).map(([id, label, Icon]) => (
-          <button key={id} type="button" onClick={() => setView(id)} className={`grid h-16 place-items-center gap-1 text-xs ${view === id ? "text-line" : "text-muted"}`}>
+          <button key={id} type="button" onClick={() => go(id)} className={`grid h-16 place-items-center gap-1 text-xs ${view === id ? "text-line" : "text-muted"}`}>
             <Icon size={18} />
             {label}
           </button>
@@ -451,30 +496,6 @@ export function JoBoApp() {
         />
       ) : null}
       {mapOpen ? <MapMenu here={pos} venues={boot.venues} onClose={() => setMapOpen(false)} onCheckin={(id) => void checkIn(id)} /> : null}
-      {figuresOpen ? (
-        <Sheet title="Avatar" onClose={() => setFiguresOpen(false)}>
-          <div className="grid place-items-center">
-            <img src={figure.src} alt="" className="h-48 w-32 rounded-card object-cover" />
-            <p className="mt-2 text-sm">{figure.name}</p>
-          </div>
-          <div className="grid grid-cols-4 gap-2">
-            {FIGURES.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={async () => {
-                  await setFigure({ data: f.id });
-                  await refresh();
-                }}
-                className={`overflow-hidden rounded-card border ${f.id === figure.id ? "border-line" : "border-border"}`}
-              >
-                <img src={f.src} alt={f.name} className="aspect-[2/3] w-full object-cover" />
-                <span className="block py-2 text-center text-xs">{f.name}</span>
-              </button>
-            ))}
-          </div>
-        </Sheet>
-      ) : null}
 
       {overlap ? (
         <Sheet onClose={() => setOverlap(null)} title="Welcher Platz?">
@@ -599,7 +620,7 @@ export function JoBoApp() {
       ) : null}
       {boot.filming && !streamRoom ? (
         <StreamDock
-          figure={figure.src}
+          figure={figure?.src}
           name={boot.profile.displayName}
           sport={boot.live.find((l) => l.name === boot.profile.displayName)?.sport ?? ""}
           onOpen={() => setStreamRoom(true)}
@@ -613,7 +634,7 @@ export function JoBoApp() {
       {boot.filming && streamRoom ? (
         <StreamRoom
           boot={boot}
-          figure={figure.src}
+          figure={figure?.src}
           sport={boot.live.find((l) => l.name === boot.profile.displayName)?.sport ?? ""}
           venue={boot.venues.find((v) => v.id === boot.checkinVenueId)?.name ?? ""}
           onClose={() => setStreamRoom(false)}
@@ -635,7 +656,7 @@ function StreamDock({
   onOpen,
   onStop,
 }: {
-  figure: string;
+  figure: string | undefined;
   name: string;
   sport: string;
   onOpen: () => void;
@@ -660,7 +681,7 @@ function StreamDock({
       onDoubleClick={onOpen}
     >
       <div className="relative h-24 bg-surface">
-        <img src={figure} alt="" className="h-full w-full object-cover object-top" />
+        {figure ? <img src={figure} alt="" className="h-full w-full object-cover object-top" /> : null}
         <span className="absolute top-2 left-2 rounded-full bg-line px-2 py-0.5 text-[10px] font-semibold text-bg">LIVE</span>
         <button type="button" className="absolute top-1 right-1 grid h-6 w-6 place-items-center rounded-full bg-bg/80 text-xs" onClick={(e) => { e.stopPropagation(); onStop(); }} aria-label="Live beenden">×</button>
       </div>
@@ -681,7 +702,7 @@ function StreamRoom({
   onStop,
 }: {
   boot: Bootstrap;
-  figure: string;
+  figure: string | undefined;
   sport: string;
   venue: string;
   onClose: () => void;
@@ -702,7 +723,7 @@ function StreamRoom({
         <button type="button" className="h-9 rounded-card bg-surface px-3 text-sm" onClick={onClose}>Zu</button>
       </header>
       <div className="relative h-52 bg-surface">
-        <img src={figure} alt="" className="h-full w-full object-cover object-top" />
+        {figure ? <img src={figure} alt="" className="h-full w-full object-cover object-top" /> : null}
         <p className="absolute bottom-2 left-2 rounded-full bg-bg/80 px-2 py-1 text-xs">{sportLabel(sport) || "Live"}{venue ? ` · ${venue}` : ""}</p>
       </div>
       <div className="grid grid-cols-[1fr_auto] gap-3 border-b border-border px-4 py-3">
@@ -846,7 +867,7 @@ function Play({
   const [bio, setBio] = useState<Npc | null>(null);
   const [park, setPark] = useState<"spieler" | "teams">("spieler");
   const me = { id: `user:${boot.profile.userId}`, name: boot.profile.displayName };
-  const figure = FIGURES.find((f) => f.id === boot.profile.figureId) ?? FIGURES[0];
+  const figure = FIGURES.find((f) => f.id === boot.profile.figureId);
   const home = picked === "schnick" || picked === "schach" || picked === "darts" ? picked : null;
   const formats = SPORTS.find((s) => s.id === picked)?.formats ?? [];
   const busy = ratingOpen || boot.matches.some((m) => m.host && (m.status === "invited" || m.status === "lobby" || m.status === "live"));
@@ -1649,11 +1670,11 @@ function Room({
   const home = match.sport === "schnick" || match.sport === "schach" || match.sport === "darts" ? match.sport : null;
   const allReady = match.hostReady && match.guestReady && (!match.refereeKey || match.refReady);
   const me = `user:${boot.profile.userId}`;
-  const meFigure = FIGURES.find((f) => f.id === boot.profile.figureId) ?? FIGURES[0];
+  const meFigure = FIGURES.find((f) => f.id === boot.profile.figureId);
   const guestNpc = Boolean(match.opponentKey?.startsWith("npc:"));
   const refNpc = Boolean(match.refereeKey?.startsWith("npc:"));
   const guest = boot.npcs.find((n) => `npc:${n.id}` === match.opponentKey);
-  const guestFigure = FIGURES.find((f) => f.id === guest?.figureId) ?? FIGURES[1];
+  const guestFigure = FIGURES.find((f) => f.id === guest?.figureId);
   const others = boot.npcs.filter((n) => `npc:${n.id}` !== match.opponentKey && `npc:${n.id}` !== match.refereeKey);
   const extra = boot.matches.filter((m) => m.host && m.id !== match.id && (m.status === "invited" || m.status === "lobby"));
   const clockMode = (format || match.format) === "Around the Clock";
@@ -1669,20 +1690,20 @@ function Room({
         ...(myTeam?.members ?? [{ personKey: me, name: "Du", role: "captain" as const }]).map((m, i) => ({
           key: m.personKey || m.name,
           name: m.personKey === me ? "Du" : m.name.split(" ")[0],
-          src: FIGURES[i % FIGURES.length].src,
+          src: FIGURES[i % Math.max(FIGURES.length, 1)]?.src,
         })),
         ...(oppTeam?.members ?? [{ personKey: match.opponentKey || match.opponentLabel, name: match.opponentLabel, role: "captain" as const }]).map((m, i) => ({
           key: m.personKey || m.name,
           name: m.name.split(" ")[0],
-          src: FIGURES[(i + 1) % FIGURES.length].src,
+          src: FIGURES[(i + 1) % Math.max(FIGURES.length, 1)]?.src,
         })),
       ]
     : [
-        { key: me, name: "Du", src: meFigure.src },
-        { key: match.opponentKey || match.opponentLabel, name: match.opponentLabel.split(" ")[0], src: guestFigure.src },
+        { key: me, name: "Du", src: meFigure?.src },
+        { key: match.opponentKey || match.opponentLabel, name: match.opponentLabel.split(" ")[0], src: guestFigure?.src },
         ...extra.map((m, i) => {
           const npc = boot.npcs.find((n) => `npc:${n.id}` === m.opponentKey);
-          return { key: m.opponentKey || m.opponentLabel, name: m.opponentLabel.split(" ")[0], src: FIGURES.find((f) => f.id === npc?.figureId)?.src ?? FIGURES[(i + 2) % FIGURES.length].src };
+          return { key: m.opponentKey || m.opponentLabel, name: m.opponentLabel.split(" ")[0], src: FIGURES.find((f) => f.id === npc?.figureId)?.src };
         }),
       ];
   const [sides, setSides] = useState<Record<string, "left" | "right">>({});
@@ -1758,12 +1779,12 @@ function Room({
           <div className="relative flex h-64 items-end justify-center gap-8">
             <button type="button" onClick={() => agree("host")} className="relative flex flex-col items-center">
               <span className={`absolute -top-3 h-4 w-4 rounded-full ${hostOk ? "bg-line shadow-[0_0_16px_4px] shadow-line" : "bg-border"}`} />
-              <img src={meFigure.src} alt="" className="figure-shot h-48 w-32 object-contain object-bottom" />
+              {meFigure?.src ? <img src={meFigure.src} alt="" className="figure-shot h-48 w-32 object-contain object-bottom" /> : null}
               <span className="text-xs">Du</span>
             </button>
             <button type="button" onClick={() => { if (!joined && guestNpc) onAccept(); agree("guest"); }} className="relative flex flex-col items-center">
               <span className={`absolute -top-3 h-4 w-4 rounded-full ${guestOk ? "bg-line shadow-[0_0_16px_4px] shadow-line" : "bg-border"}`} />
-              <img src={guestFigure.src} alt="" className="figure-shot h-44 w-28 object-contain object-bottom" />
+              {guestFigure?.src ? <img src={guestFigure.src} alt="" className="figure-shot h-44 w-28 object-contain object-bottom" /> : null}
               <span className="text-xs">{match.opponentLabel.split(" ")[0]}</span>
             </button>
           </div>
@@ -2893,6 +2914,40 @@ function Teams({ boot, here, onChange, onProfile }: { boot: Bootstrap; here: { l
         </Sheet>
       ) : null}
     </section>
+  );
+}
+
+function GartenGrid() {
+  const [cells, setCells] = useState<(string | null)[]>(Array(16).fill(null));
+  const [picked, setPicked] = useState("🟩");
+  const items = ["🟩", "⚽", "🪑", "🚩", "💡"];
+  return (
+    <div className="mt-4">
+      <div className="grid grid-cols-4 gap-2">
+        {cells.map((cell, i) => (
+          <button
+            key={i}
+            type="button"
+            onClick={() => setCells((list) => list.map((c, j) => (j === i ? (c ? null : picked) : c)))}
+            className="grid aspect-square place-items-center rounded-card bg-surface text-2xl"
+          >
+            {cell ?? ""}
+          </button>
+        ))}
+      </div>
+      <div className="mt-4 flex gap-2">
+        {items.map((item) => (
+          <button
+            key={item}
+            type="button"
+            onClick={() => setPicked(item)}
+            className={`grid h-12 w-12 place-items-center rounded-full text-xl ${picked === item ? "bg-line" : "bg-surface"}`}
+          >
+            {item}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 

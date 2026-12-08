@@ -76,6 +76,47 @@
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-line) 22%, transparent), 0 0 28px var(--color-line);
 }
 
+.liquid-enter {
+  animation: liquid-in 0.55s cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+
+@keyframes liquid-in {
+  0% {
+    clip-path: circle(0% at 50% 60%);
+    opacity: 0.6;
+    filter: blur(8px);
+  }
+  40% {
+    clip-path: circle(55% at 48% 55%);
+    opacity: 0.85;
+    filter: blur(2px);
+  }
+  70% {
+    clip-path: circle(90% at 50% 50%);
+    opacity: 1;
+    filter: blur(0);
+  }
+  100% {
+    clip-path: circle(140% at 50% 50%);
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+.droplet {
+  position: absolute;
+  border-radius: 50%;
+  background: var(--color-line);
+  opacity: 0;
+  pointer-events: none;
+  animation: droplet 0.7s ease-out forwards;
+}
+
+@keyframes droplet {
+  0% { opacity: 0.7; transform: translateY(0) scale(1); }
+  100% { opacity: 0; transform: translateY(24px) scale(0.3); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .checkin {
     box-shadow: none;

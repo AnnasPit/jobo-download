@@ -1,9 +1,4 @@
-export const FIGURES = [
-  { id: "nova", name: "Nova", src: "/figures/nova.jpg" },
-  { id: "kian", name: "Kian", src: "/figures/kian.jpg" },
-  { id: "mira", name: "Mira", src: "/figures/mira.jpg" },
-  { id: "rem", name: "Rem", src: "/figures/rem.jpg" },
-] as const;
+export const FIGURES = [] as readonly { id: string; name: string; src: string }[];
 
 export type FigureId = (typeof FIGURES)[number]["id"];
 
